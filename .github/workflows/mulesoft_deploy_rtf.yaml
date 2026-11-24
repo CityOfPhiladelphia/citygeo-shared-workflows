@@ -66,7 +66,7 @@ jobs:
             echo "MS_TARGET=rtf-secure-dev" >> $GITHUB_OUTPUT
             echo "MS_RTF_URL=https://rtf-dev.citygeo-secure.phila.city" >> $GITHUB_OUTPUT
           elif [[ "$MS_ENV" == "SECURE-TEST" ]]; then
-            echo "MS_TARGET=rtf-secure-test" >> $GITHUB_OUTPUT
+            echo "MS_TARGET=rtf-secure-dev" >> $GITHUB_OUTPUT
             echo "MS_RTF_URL=https://rtf-test.citygeo-secure.phila.city" >> $GITHUB_OUTPUT
           elif [[ "$MS_ENV" == "SECURE-PROD" ]]; then
             echo "MS_TARGET=rtf-secure-prod" >> $GITHUB_OUTPUT
