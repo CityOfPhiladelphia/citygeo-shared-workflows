@@ -54,6 +54,10 @@ Basic overview of what you need to change:
    1. For deploying to the secure / CJIS environment: [deploy.yaml](https://github.com/CityOfPhiladelphia/mule-secure-rtf-sample/blob/main/.github/workflows/deploy.yaml) and [pr.yaml](https://github.com/CityOfPhiladelphia/mule-secure-rtf-sample/blob/main/.github/workflows/pr.yaml)
 1. **Important**: If you are deploying an existing / already deployed app, comment out entirely (using the '#' character) the `deploy-test` and `deploy-prod` jobs in "deploy.yaml", this ensures you don't accidentally overwrite prod or test while first setting up this pipeline. Then, once dev seems to work well, you can uncomment those lines.
 
+### Deploying to the citygeo-variety Runtime Fabric
+
+To deploy an app's dev or test environment to the `citygeo-rtf-nonprod` fabric in the citygeo-variety cluster, set `MS_ENV` to `VARIETY-DEV` or `VARIETY-TEST`. The app is served at `https://rtf-dev.citygeo.phila.city/<artifactId>` or `https://rtf-test.citygeo.phila.city/<artifactId>`, and stays in Anypoint's DEV or TEST environment. It can run on both this fabric and the old one under the same name.
+
 ## Advanced Features
 
 ### Passing Secrets into pom.xml
