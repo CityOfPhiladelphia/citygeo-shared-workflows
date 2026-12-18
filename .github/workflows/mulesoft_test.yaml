@@ -64,7 +64,7 @@ jobs:
 
       - name: Retrieve Credentials from Keeper
         id: ksecrets
-        uses: Keeper-Security/ksm-action@cb9d1535b5b9d9620484720fb45f760e3716ae14 # master
+        uses: Keeper-Security/ksm-action@a283dcb8e932f1b6aaa355da388d0d544ad626d2 # master
         with:
           keeper-secret-config: ${{ secrets.KSM_CONFIG }}
           secrets: |-
