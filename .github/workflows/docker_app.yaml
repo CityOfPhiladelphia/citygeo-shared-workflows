@@ -1,0 +1,323 @@
+name: Docker app image
+
+# Builds an app's Docker image and pushes it to ECR in citygeo-main as
+# citygeo-apps/<calling repo's name, lowercased>. The ECR repository is created
+# on the first push, from the citygeo-apps repository creation template.
+#
+# - pull_request: pushes a dev image tagged pr-<PR number>-<short commit>, which
+#   ECR deletes after 14 days, and keeps one comment on the PR updated with the
+#   build status and suggested release versions. Fork PRs only build.
+# - push of a tag vX.Y.Z: publishes X.Y.Z, if the tagged commit is in the
+#   default branch.
+#
+# AWS trusts this workflow file (its job_workflow_ref), not the calling repos,
+# so the image name is worked out here and is never an input.
+
+on:
+  workflow_call:
+    inputs:
+      platforms:
+        description: Comma-separated platforms to build for
+        type: string
+        default: linux/amd64
+      context:
+        description: Docker build context, relative to the repo root
+        type: string
+        default: .
+      dockerfile:
+        description: Path to the Dockerfile from the repo root. Defaults to Dockerfile in the context.
+        type: string
+        default: ""
+    outputs:
+      published:
+        description: "'true' if this run published a release version"
+        value: ${{ jobs.image.outputs.published }}
+      image:
+        description: The full image reference, if an image was pushed
+        value: ${{ jobs.image.outputs.image }}
+      tag:
+        description: The image tag this run built
+        value: ${{ jobs.image.outputs.tag }}
+
+env:
+  AWS_REGION: us-east-1
+  REGISTRY: 880708401960.dkr.ecr.us-east-1.amazonaws.com
+  ROLE_ARN: arn:aws:iam::880708401960:role/github-docker-app
+  REPO_PREFIX: citygeo-apps
+  # Must match the lifecycle policy in the citygeo-apps creation template
+  DEV_IMAGE_DAYS: "14"
+  COMMENT_HEADER: citygeo-docker-app
+
+jobs:
+  image:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write # GitHub OIDC -> AWS
+      pull-requests: write # PR comment
+    concurrency:
+      # A newer push to the same PR cancels the older build
+      group: citygeo-docker-app-${{ github.event.pull_request.number || github.ref }}
+      cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+    outputs:
+      published: ${{ steps.result.outputs.published }}
+      image: ${{ steps.result.outputs.image }}
+      tag: ${{ steps.plan.outputs.tag }}
+    steps:
+      - name: Work out what to build
+        id: plan
+        env:
+          GH_TOKEN: ${{ github.token }}
+          EVENT_NAME: ${{ github.event_name }}
+          REF: ${{ github.ref }}
+          REF_NAME: ${{ github.ref_name }}
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          PR_HEAD_REPO: ${{ github.event.pull_request.head.repo.full_name }}
+          ACTOR: ${{ github.actor }}
+        run: |
+          set -euo pipefail
+          fail() { echo "::error::$1"; exit 1; }
+
+          name="${GITHUB_REPOSITORY#*/}"
+          name="${name,,}"
+          [[ "$name" =~ ^[a-z0-9]+([._-][a-z0-9]+)*$ ]] ||
+            fail "The repository name '$name' isn't a valid ECR repository name (letters and numbers, separated by single '.', '_' or '-')."
+          ecr_repo="$REPO_PREFIX/$name"
+
+          case "$EVENT_NAME" in
+            pull_request)
+              mode=dev
+              checkout_ref="$PR_HEAD_SHA"
+              tag="pr-$PR_NUMBER-${PR_HEAD_SHA:0:7}"
+              # Fork and Dependabot PRs get no AWS access or write token
+              if [[ "$PR_HEAD_REPO" == "$GITHUB_REPOSITORY" && "$ACTOR" != "dependabot[bot]" ]]; then
+                can_push=true
+              else
+                can_push=false
+              fi
+              ;;
+            push)
+              [[ "$REF" == refs/tags/* ]] ||
+                fail "This workflow only runs on pull requests and version tags like v1.2.3, not on pushes to $REF."
+              [[ "$REF_NAME" =~ ^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]] ||
+                fail "The tag '$REF_NAME' isn't a version like v1.2.3, so nothing was published."
+              mode=release
+              checkout_ref="$REF"
+              tag="${REF_NAME#v}"
+              can_push=true
+              ;;
+            *)
+              fail "This workflow only runs on pull requests and version tags, not on $EVENT_NAME events."
+              ;;
+          esac
+
+          {
+            echo "mode=$mode"
+            echo "checkout_ref=$checkout_ref"
+            echo "tag=$tag"
+            echo "can_push=$can_push"
+            echo "ecr_repo=$ecr_repo"
+            echo "image=$REGISTRY/$ecr_repo:$tag"
+          } >> "$GITHUB_OUTPUT"
+
+          # Suggested release versions for the PR comment, from the highest
+          # vX.Y.Z tag in the repo
+          if [[ "$mode" == dev ]]; then
+            latest=$(gh api --paginate "repos/$GITHUB_REPOSITORY/git/matching-refs/tags/v" --jq '.[].ref' |
+              sed -n -E 's#^refs/tags/v([0-9]+\.[0-9]+\.[0-9]+)$#\1#p' | sort -V | tail -n 1)
+            release_url() {
+              local target
+              target=$(jq -rn --arg b "$DEFAULT_BRANCH" '$b | @uri')
+              echo "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/releases/new?tag=$1&target=$target&title=$1"
+            }
+            row() { echo "| $1 | \`$2\` | [Create release]($(release_url "$2")) |"; }
+            {
+              echo "### Releasing"
+              if [[ -n "$latest" ]]; then
+                IFS=. read -r major minor patch <<< "$latest"
+                next="v$major.$minor.$((patch + 1))"
+                echo "Latest release: **v$latest**. After merging, create a release from \`$DEFAULT_BRANCH\`:"
+                echo
+                echo "| Change | Version | |"
+                echo "|---|---|---|"
+                row "Bug fixes" "$next"
+                row "New features" "v$major.$((minor + 1)).0"
+                row "Breaking changes" "v$((major + 1)).0.0"
+              else
+                next="v0.1.0"
+                echo "No releases yet. After merging, create the first release from \`$DEFAULT_BRANCH\`:"
+                echo
+                echo "| Change | Version | |"
+                echo "|---|---|---|"
+                row "Not stable yet" "$next"
+                row "Stable" "v1.0.0"
+              fi
+              echo
+              echo "Or from the command line: \`git fetch origin && git tag $next origin/$DEFAULT_BRANCH && git push origin $next\`"
+            } > "$RUNNER_TEMP/releasing.md"
+          fi
+
+      - name: Comment that the build started
+        if: steps.plan.outputs.mode == 'dev' && steps.plan.outputs.can_push == 'true'
+        env:
+          TAG: ${{ steps.plan.outputs.tag }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          {
+            echo "## 🐳 Docker image"
+            echo "🔄 Building dev image \`$TAG\` ([logs]($RUN_URL))"
+            echo
+            cat "$RUNNER_TEMP/releasing.md"
+          } > "$RUNNER_TEMP/comment.md"
+
+      - name: Post comment
+        if: steps.plan.outputs.mode == 'dev' && steps.plan.outputs.can_push == 'true'
+        uses: marocchino/sticky-pull-request-comment@5770ad5eb8f42dd2c4f34da00c94c5381e49af88 # v3.0.5
+        with:
+          header: ${{ env.COMMENT_HEADER }}
+          path: ${{ runner.temp }}/comment.md
+
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ steps.plan.outputs.checkout_ref }}
+          # Keep the token out of .git/config, which `COPY . .` would copy
+          # into the image
+          persist-credentials: false
+
+      - name: Check the tagged commit is in the default branch
+        if: steps.plan.outputs.mode == 'release'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+          REF_NAME: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          sha=$(git rev-parse HEAD)
+          # "behind" or "identical" means the commit is already in the branch
+          status=$(gh api "repos/$GITHUB_REPOSITORY/compare/$DEFAULT_BRANCH...$sha" --jq .status)
+          if [[ "$status" != behind && "$status" != identical ]]; then
+            echo "::error::$REF_NAME points to $sha, which isn't in $DEFAULT_BRANCH, so nothing was published. Releases must be tagged on a commit in $DEFAULT_BRANCH."
+            exit 1
+          fi
+
+      - name: Configure AWS credentials
+        if: steps.plan.outputs.can_push == 'true'
+        uses: aws-actions/configure-aws-credentials@dc15517bef6b1d2dbba9c6871a971c61ecfbc08e # v6.3.2
+        with:
+          aws-region: ${{ env.AWS_REGION }}
+          role-to-assume: ${{ env.ROLE_ARN }}
+          role-session-name: docker-app-${{ github.run_id }}
+
+      - name: Log in to ECR
+        if: steps.plan.outputs.can_push == 'true'
+        uses: aws-actions/amazon-ecr-login@7290e214a610b32bc0eef81748948b6d466a8783 # v2.2.0
+
+      - name: Check whether the tag exists
+        id: exists
+        if: steps.plan.outputs.can_push == 'true'
+        env:
+          ECR_REPO: ${{ steps.plan.outputs.ecr_repo }}
+          TAG: ${{ steps.plan.outputs.tag }}
+          MODE: ${{ steps.plan.outputs.mode }}
+        run: |
+          set -euo pipefail
+          if out=$(aws ecr describe-images --repository-name "$ECR_REPO" --image-ids imageTag="$TAG" 2>&1); then
+            exists=true
+          elif grep -qE 'ImageNotFoundException|RepositoryNotFoundException' <<< "$out"; then
+            exists=false
+          else
+            echo "$out"
+            exit 1
+          fi
+          echo "exists=$exists" >> "$GITHUB_OUTPUT"
+          if [[ "$exists" == true && "$MODE" == release ]]; then
+            echo "::error::$ECR_REPO:$TAG is already published, and published versions can't be replaced. Release a new version instead."
+            exit 1
+          fi
+          if [[ "$exists" == true ]]; then
+            echo "$ECR_REPO:$TAG was already pushed by an earlier run, so it won't be rebuilt."
+          fi
+
+      - name: Set up QEMU
+        if: steps.exists.outputs.exists != 'true' && inputs.platforms != 'linux/amd64'
+        uses: docker/setup-qemu-action@99012661954931238ded8c8b007157a8430204e1 # v4.4.0
+
+      - name: Set up Docker Buildx
+        if: steps.exists.outputs.exists != 'true'
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+
+      - name: Build and push
+        id: build
+        if: steps.exists.outputs.exists != 'true'
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: ${{ inputs.context }}
+          file: ${{ inputs.dockerfile }}
+          platforms: ${{ inputs.platforms }}
+          push: ${{ steps.plan.outputs.can_push == 'true' }}
+          tags: ${{ steps.plan.outputs.image }}
+          labels: |
+            org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
+            org.opencontainers.image.revision=${{ steps.plan.outputs.mode == 'dev' && github.event.pull_request.head.sha || github.sha }}
+            org.opencontainers.image.version=${{ steps.plan.outputs.tag }}
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+
+      - name: Summarize
+        id: result
+        if: ${{ !cancelled() }}
+        env:
+          JOB_STATUS: ${{ job.status }}
+          MODE: ${{ steps.plan.outputs.mode }}
+          CAN_PUSH: ${{ steps.plan.outputs.can_push }}
+          EXISTS: ${{ steps.exists.outputs.exists }}
+          IMAGE: ${{ steps.plan.outputs.image }}
+          TAG: ${{ steps.plan.outputs.tag }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          set -euo pipefail
+          pushed=false
+          if [[ "$JOB_STATUS" == success && "$CAN_PUSH" == true ]]; then
+            pushed=true
+          fi
+          published=false
+          if [[ "$pushed" == true && "$MODE" == release && "$EXISTS" != true ]]; then
+            published=true
+          fi
+          echo "published=$published" >> "$GITHUB_OUTPUT"
+          if [[ "$pushed" == true ]]; then
+            echo "image=$IMAGE" >> "$GITHUB_OUTPUT"
+          fi
+
+          {
+            echo "## 🐳 Docker image"
+            if [[ "$JOB_STATUS" != success ]]; then
+              echo "❌ The build of \`$TAG\` failed. See the [logs]($RUN_URL)."
+            elif [[ "$pushed" != true ]]; then
+              echo "✅ Built \`$TAG\`. It wasn't pushed, because PRs from forks and Dependabot don't get AWS access."
+            elif [[ "$MODE" == release ]]; then
+              echo "✅ Published:"
+              echo '```'
+              echo "$IMAGE"
+              echo '```'
+            else
+              echo "✅ Dev image pushed, kept for $DEV_IMAGE_DAYS days:"
+              echo '```'
+              echo "$IMAGE"
+              echo '```'
+            fi
+          } > "$RUNNER_TEMP/comment.md"
+          cat "$RUNNER_TEMP/comment.md" >> "$GITHUB_STEP_SUMMARY"
+          if [[ -f "$RUNNER_TEMP/releasing.md" ]]; then
+            { echo; cat "$RUNNER_TEMP/releasing.md"; } >> "$RUNNER_TEMP/comment.md"
+          fi
+
+      - name: Update comment
+        if: ${{ !cancelled() && steps.plan.outputs.mode == 'dev' && steps.plan.outputs.can_push == 'true' }}
+        uses: marocchino/sticky-pull-request-comment@5770ad5eb8f42dd2c4f34da00c94c5381e49af88 # v3.0.5
+        with:
+          header: ${{ env.COMMENT_HEADER }}
+          path: ${{ runner.temp }}/comment.md

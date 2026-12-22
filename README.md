@@ -39,3 +39,32 @@ Scheduled job that checks for new AWS AMIs and creates a pull request with them
 #### [terraform_apply](.github/workflows/terraform_apply.yaml)
 
 Executes `terraform apply`
+
+#### [docker_app](.github/workflows/docker_app.yaml)
+
+Builds an app's Docker image and pushes it to ECR in citygeo-main as `citygeo-apps/<repo name>`. The ECR repository is created on the first push. No secrets are needed: the workflow authenticates to AWS with GitHub OIDC.
+
+- **Pull requests:** every push builds and pushes a dev image tagged `pr-<PR number>-<commit>`, deleted after 14 days. One comment on the PR shows the build status, the image name, and suggested versions for the next release. PRs from forks only build.
+- **Releases:** pushing a tag `vX.Y.Z` on a commit in the default branch publishes `X.Y.Z`. Create one as a GitHub release, or with `git tag v1.2.3 && git push origin v1.2.3`. Published versions can't be replaced.
+
+```yaml
+on:
+  pull_request: {}
+  push:
+    tags:
+      - "v*"
+
+jobs:
+  image:
+    uses: CityOfPhiladelphia/citygeo-shared-workflows/.github/workflows/docker_app.yaml@main
+    permissions:
+      contents: read
+      id-token: write
+      pull-requests: write
+    with:
+      platforms: linux/amd64,linux/arm64 # optional, defaults to linux/amd64
+      # context: .                       # optional
+      # dockerfile: path/to/Dockerfile   # optional, defaults to Dockerfile in the context
+```
+
+Outputs: `published` (`'true'` when a release was published), `image` and `tag`.
