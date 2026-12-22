@@ -14,11 +14,30 @@ on:
         required: false
         type: string
         default: " "
+      # IAM role to assume with GitHub OIDC. When set, the caller's job must
+      # grant `id-token: write` and the CITYGEO_AWS_* secrets are ignored.
+      # When empty, the CITYGEO_AWS_* access keys are used.
+      aws_role_arn:
+        required: false
+        type: string
+        default: ""
+      # OIDC credentials can't be refreshed during the job, so this must cover
+      # all of it (and the role's max_session_duration must allow it).
+      aws_role_duration_seconds:
+        required: false
+        type: number
+        default: 3600
+      # Passed to tofu as var.tf_role_name when aws_role_arn is set, for
+      # configurations whose providers take the role to assume as a variable
+      tf_role_name:
+        required: false
+        type: string
+        default: ""
     secrets:
       CITYGEO_AWS_ACCESS_KEY_ID:
-        required: true
+        required: false
       CITYGEO_AWS_SECRET_ACCESS_KEY:
-        required: true
+        required: false
       TF_KEEPER_KEY:
         required: true
 
@@ -32,18 +51,29 @@ jobs:
         name: Checkout source code
       - name: Setup Terraform
         uses: opentofu/setup-opentofu@a1320f892987e89d278cc92dc5adc984fb93aca4 # v2
+      # With a role, the keys are left empty so the action uses OIDC.
+      # Without one, it just exports the access keys.
+      - name: Configure AWS credentials
+        uses: aws-actions/configure-aws-credentials@dc15517bef6b1d2dbba9c6871a971c61ecfbc08e # v6.3.2
+        with:
+          aws-region: us-east-1
+          role-to-assume: ${{ inputs.aws_role_arn }}
+          role-session-name: gha-${{ github.run_id }}
+          role-duration-seconds: ${{ inputs.aws_role_duration_seconds }}
+          aws-access-key-id: ${{ inputs.aws_role_arn == '' && secrets.CITYGEO_AWS_ACCESS_KEY_ID || '' }}
+          aws-secret-access-key: ${{ inputs.aws_role_arn == '' && secrets.CITYGEO_AWS_SECRET_ACCESS_KEY || '' }}
+      - name: Select provider role
+        if: inputs.aws_role_arn != '' && inputs.tf_role_name != ''
+        run: echo "TF_VAR_tf_role_name=$TF_ROLE_NAME" >> "$GITHUB_ENV"
+        env:
+          TF_ROLE_NAME: ${{ inputs.tf_role_name }}
       - name: Tofu Init
         run: |
           cd ${{ inputs.tf_dir }}
           tofu init
-        env:
-          AWS_ACCESS_KEY_ID: ${{ secrets.CITYGEO_AWS_ACCESS_KEY_ID }}
-          AWS_SECRET_ACCESS_KEY: ${{ secrets.CITYGEO_AWS_SECRET_ACCESS_KEY }}
       - name: Tofu Apply
         run: |
           cd ${{ inputs.tf_dir }}
           tofu apply -auto-approve -lock-timeout=120s -input=false ${{ inputs.cli_opts }}
         env:
-          AWS_ACCESS_KEY_ID: ${{ secrets.CITYGEO_AWS_ACCESS_KEY_ID }}
-          AWS_SECRET_ACCESS_KEY: ${{ secrets.CITYGEO_AWS_SECRET_ACCESS_KEY }}
           KEEPER_CREDENTIAL: ${{ secrets.TF_KEEPER_KEY }}
