@@ -54,6 +54,9 @@ on:
     tags:
       - "v*"
 
+# No GITHUB_TOKEN access unless a job asks for it
+permissions: {}
+
 jobs:
   image:
     uses: CityOfPhiladelphia/citygeo-shared-workflows/.github/workflows/docker_app.yaml@main
@@ -68,3 +71,18 @@ jobs:
 ```
 
 Outputs: `published` (`'true'` when a release was published), `image` and `tag`.
+
+#### [trigger_renovate](.github/workflows/trigger_renovate.yaml)
+
+Asks citygeo-renovate to run now on one repo, e.g. after publishing an image, instead of waiting for its schedule. Needs the citygeo-bot GitHub App's secrets:
+
+```yaml
+jobs:
+  trigger_renovate:
+    uses: CityOfPhiladelphia/citygeo-shared-workflows/.github/workflows/trigger_renovate.yaml@main
+    with:
+      target_repo: "CityOfPhiladelphia/citygeo-variety-apps"
+    secrets:
+      CITYGEO_BOT_GH_APP_ID: ${{ secrets.CITYGEO_BOT_GH_APP_ID }}
+      CITYGEO_BOT_GH_APP_PRIVATE_KEY: ${{ secrets.CITYGEO_BOT_GH_APP_PRIVATE_KEY }}
+```

@@ -7,12 +7,18 @@ on:
         required: false
         type: string
         default: ""
+    secrets:
+      # citygeo-bot GitHub App, used to dispatch to citygeo-renovate
+      CITYGEO_BOT_GH_APP_ID:
+        required: true
+      CITYGEO_BOT_GH_APP_PRIVATE_KEY:
+        required: true
 
 jobs:
   trigger-renovate:
     runs-on: ubuntu-latest
-    environment:
-      name: ${{ inputs.deploy_env }}
+    # Only the App token is used
+    permissions: {}
     steps:
       - name: Generate a github token
         id: generate-gh-app-token
@@ -21,6 +27,10 @@ jobs:
           app-id: ${{ secrets.CITYGEO_BOT_GH_APP_ID }}
           private-key: ${{ secrets.CITYGEO_BOT_GH_APP_PRIVATE_KEY }}
           owner: CityOfPhiladelphia
+          # Only what the dispatch below needs: repository_dispatch requires
+          # contents: write on the target repo
+          repositories: citygeo-renovate
+          permission-contents: write
       - name: Repository Dispatch
         uses: peter-evans/repository-dispatch@28959ce8df70de7be546dd1250a005dd32156697 # v4
         with:
