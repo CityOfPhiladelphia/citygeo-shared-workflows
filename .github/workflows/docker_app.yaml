@@ -135,27 +135,25 @@ jobs:
             row() { echo "| $1 | \`$2\` | [Create release]($(release_url "$2")) |"; }
             {
               echo "### Releasing"
+              echo "Images built from PRs are dev images, deleted after $DEV_IMAGE_DAYS days. For a long-term image, create a release after merging: a release tagged \`vX.Y.Z\` on \`$DEFAULT_BRANCH\` publishes \`$REGISTRY/$ecr_repo:X.Y.Z\`, which is kept and can't be overwritten."
+              echo
               if [[ -n "$latest" ]]; then
                 IFS=. read -r major minor patch <<< "$latest"
-                next="v$major.$minor.$((patch + 1))"
-                echo "Latest release: **v$latest**. After merging, create a release from \`$DEFAULT_BRANCH\`:"
+                echo "Latest release: **v$latest**. Suggested next versions:"
                 echo
                 echo "| Change | Version | |"
                 echo "|---|---|---|"
-                row "Bug fixes" "$next"
+                row "Bug fixes" "v$major.$minor.$((patch + 1))"
                 row "New features" "v$major.$((minor + 1)).0"
                 row "Breaking changes" "v$((major + 1)).0.0"
               else
-                next="v0.1.0"
-                echo "No releases yet. After merging, create the first release from \`$DEFAULT_BRANCH\`:"
+                echo "No releases yet. Suggested first versions:"
                 echo
                 echo "| Change | Version | |"
                 echo "|---|---|---|"
-                row "Not stable yet" "$next"
+                row "Not stable yet" "v0.1.0"
                 row "Stable" "v1.0.0"
               fi
-              echo
-              echo "Or from the command line: \`git fetch origin && git tag $next origin/$DEFAULT_BRANCH && git push origin $next\`"
             } > "$RUNNER_TEMP/releasing.md"
           fi
 
