@@ -1,0 +1,37 @@
+---
+# Turns /<command> PR comments into repository_dispatch events named
+# <command>-command, handled in flux_deploy_dev.yaml. Only users with write access
+# can run commands.
+name: Flux Deploy Dev Slash Command Dispatch
+
+on:
+  workflow_call:
+    secrets:
+      # citygeo-bot GitHub App, which everything runs as
+      CITYGEO_BOT_GH_APP_ID:
+        required: true
+      CITYGEO_BOT_GH_APP_PRIVATE_KEY:
+        required: true
+
+# Everything runs as citygeo-bot, so GITHUB_TOKEN needs no access
+permissions: {}
+
+jobs:
+  slash-command-dispatch:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Generate a github token
+        id: generate-gh-app-token
+        uses: actions/create-github-app-token@acaece7d8da19e4b5d04e168913c70a76932682e # v3
+        with:
+          app-id: ${{ secrets.CITYGEO_BOT_GH_APP_ID }}
+          private-key: ${{ secrets.CITYGEO_BOT_GH_APP_PRIVATE_KEY }}
+
+      - name: Slash Command Dispatch
+        uses: peter-evans/slash-command-dispatch@ad5895abeb40d2d987cb86ec89aecdb9aa68ade6 # v5
+        with:
+          token: ${{ steps.generate-gh-app-token.outputs.token }}
+          issue-type: pull-request
+          commands: |
+            deploy-dev
+            undeploy-dev

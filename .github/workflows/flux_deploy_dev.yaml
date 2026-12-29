@@ -1,0 +1,212 @@
+---
+# Deploys one PR at a time to the dev cluster. Flux in the dev cluster syncs
+# the deployed-dev branch, which only citygeo-bot can push to. The deploy/dev
+# label is the lock: the open PR holding it is deployed to dev with main merged
+# in, and with no holder deployed-dev is a copy of main.
+#
+# /deploy-dev and /undeploy-dev only add and remove the label. Everything else
+# reacts to the label, so adding or removing it by hand behaves the same.
+#
+# The jobs depend on the calling workflow's triggers. See docs/flux-deploy-dev/README.md
+# for the ones to use and the rest of the setup.
+name: Flux Deploy Dev
+
+on:
+  workflow_call:
+    secrets:
+      # citygeo-bot GitHub App, which everything runs as
+      CITYGEO_BOT_GH_APP_ID:
+        required: true
+      CITYGEO_BOT_GH_APP_PRIVATE_KEY:
+        required: true
+
+permissions:
+  contents: read
+
+env:
+  LABEL: deploy/dev
+
+jobs:
+  # Handles /deploy-dev and /undeploy-dev, sent by flux_deploy_dev_dispatch.yaml
+  command:
+    if: github.event_name == 'repository_dispatch'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Generate a github token
+        id: generate-gh-app-token
+        uses: actions/create-github-app-token@acaece7d8da19e4b5d04e168913c70a76932682e # v3
+        with:
+          app-id: ${{ secrets.CITYGEO_BOT_GH_APP_ID }}
+          private-key: ${{ secrets.CITYGEO_BOT_GH_APP_PRIVATE_KEY }}
+
+      - name: Handle command
+        env:
+          GH_TOKEN: ${{ steps.generate-gh-app-token.outputs.token }}
+          GH_REPO: ${{ github.repository }}
+          COMMAND: ${{ github.event.action }}
+          PR: ${{ github.event.client_payload.pull_request.number }}
+          COMMENT_ID: ${{ github.event.client_payload.github.payload.comment.id }}
+        run: |
+          gh api --method POST "repos/$GH_REPO/issues/comments/$COMMENT_ID/reactions" \
+            -f content=eyes > /dev/null
+
+          state=$(gh pr view "$PR" --json state --jq .state)
+          deployed=false
+          if gh pr view "$PR" --json labels --jq '.labels[].name' | grep -qxF "$LABEL"; then
+            deployed=true
+          fi
+
+          case "$COMMAND" in
+            deploy-dev-command)
+              if [[ $state != OPEN ]]; then
+                gh pr comment "$PR" --body "Only open PRs can be deployed to dev."
+              elif [[ $deployed == true ]]; then
+                gh pr comment "$PR" --body-file - <<'EOF'
+          This PR is already deployed to dev. Pushes to it are deployed automatically.
+
+          Comment `/undeploy-dev` to release dev and reset it back to `main`.
+          EOF
+              else
+                # The deploy job replies once it has checked the lock
+                gh label create "$LABEL" --color 0e8a16 \
+                  --description "Deployed to the dev cluster (/deploy-dev)" 2> /dev/null || true
+                gh pr edit "$PR" --add-label "$LABEL"
+              fi
+              ;;
+            undeploy-dev-command)
+              if [[ $deployed == true ]]; then
+                gh pr edit "$PR" --remove-label "$LABEL"
+                gh pr comment "$PR" --body "Undeploying. Dev is being reset back to \`main\`."
+              else
+                gh pr comment "$PR" --body "This PR isn't deployed to dev, so there is nothing to undeploy."
+              fi
+              ;;
+          esac
+
+  # Grants the lock to a newly labeled PR, or takes the label back if another
+  # PR already holds it
+  claim:
+    if: >-
+      github.event.action == 'labeled' &&
+      github.event.label.name == 'deploy/dev' &&
+      github.event.pull_request.state == 'open'
+    runs-on: ubuntu-latest
+    concurrency:
+      group: deploy-dev-claim
+      cancel-in-progress: false
+    outputs:
+      granted: ${{ steps.claim.outputs.granted }}
+    steps:
+      - name: Generate a github token
+        id: generate-gh-app-token
+        uses: actions/create-github-app-token@acaece7d8da19e4b5d04e168913c70a76932682e # v3
+        with:
+          app-id: ${{ secrets.CITYGEO_BOT_GH_APP_ID }}
+          private-key: ${{ secrets.CITYGEO_BOT_GH_APP_PRIVATE_KEY }}
+
+      - name: Check the lock
+        id: claim
+        env:
+          GH_TOKEN: ${{ steps.generate-gh-app-token.outputs.token }}
+          GH_REPO: ${{ github.repository }}
+          PR: ${{ github.event.pull_request.number }}
+        run: |
+          holder=$(gh pr list --state open --label "$LABEL" --json number \
+            --jq "map(select(.number != $PR)) | .[0].number // empty")
+
+          if [[ -n $holder ]]; then
+            gh pr edit "$PR" --remove-label "$LABEL"
+            gh pr comment "$PR" --body-file - <<EOF
+          🔒 Dev is already in use by #$holder. Only one PR per repo can be deployed to the dev cluster at a time.
+
+          Once #$holder is merged, closed, or undeployed with \`/undeploy-dev\`, comment \`/deploy-dev\` here again.
+          EOF
+            echo "granted=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
+          gh pr comment "$PR" --body-file - <<'EOF'
+          🚀 Deploying this PR to the dev cluster. Flux picks it up within a few minutes.
+
+          - 🔒 **Dev is locked to this PR.** Only one PR per repo can be deployed to dev at a time, so `/deploy-dev` on any other PR in this repo is refused until this one releases it.
+          - 🔁 **Pushes deploy automatically.** Every push to this PR's branch is redeployed to dev.
+          - 🔄 **Stays up to date with `main`.** If anyone pushes to `main` while this PR is deployed, this PR is automatically rebased onto the new `main` and redeployed. Only the deployed copy changes; your branch isn't touched.
+          - 🧹 **Releasing dev.** Comment `/undeploy-dev` to reset dev back to `main`. Merging or closing this PR releases it too.
+          EOF
+          echo "granted=true" >> "$GITHUB_OUTPUT"
+
+  # Brings deployed-dev in line with the lock. Safe to run any number of
+  # times: it rebuilds the branch from main and the current holder.
+  sync:
+    needs: claim
+    if: >-
+      !cancelled() && (
+        github.event_name == 'push' ||
+        github.event_name == 'workflow_dispatch' ||
+        (github.event.action == 'labeled' && needs.claim.outputs.granted == 'true') ||
+        (github.event.action == 'unlabeled' && github.event.label.name == 'deploy/dev') ||
+        ((github.event.action == 'synchronize' || github.event.action == 'closed') &&
+          contains(github.event.pull_request.labels.*.name, 'deploy/dev'))
+      )
+    runs-on: ubuntu-latest
+    environment:
+      name: dev
+    # Every run rebuilds from the latest state, so a pending run replacing
+    # another pending run loses nothing
+    concurrency:
+      group: deployed-dev
+      cancel-in-progress: false
+    steps:
+      - name: Generate a github token
+        id: generate-gh-app-token
+        uses: actions/create-github-app-token@acaece7d8da19e4b5d04e168913c70a76932682e # v3
+        with:
+          app-id: ${{ secrets.CITYGEO_BOT_GH_APP_ID }}
+          private-key: ${{ secrets.CITYGEO_BOT_GH_APP_PRIVATE_KEY }}
+
+      - name: Checkout Repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          ref: main
+          fetch-depth: 0
+          token: ${{ steps.generate-gh-app-token.outputs.token }}
+
+      - name: Update deployed-dev
+        env:
+          GH_TOKEN: ${{ steps.generate-gh-app-token.outputs.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          git config --local user.name "citygeo-bot[bot]"
+          git config --local user.email "${{ secrets.CITYGEO_BOT_GH_APP_ID }}+citygeo-bot[bot]@users.noreply.github.com"
+
+          mapfile -t holders < <(gh pr list --state open --label "$LABEL" --json number --jq '.[].number')
+          if (( ${#holders[@]} > 1 )); then
+            echo "::error::Several open PRs have the $LABEL label (${holders[*]}). Remove it from all but one."
+            exit 1
+          fi
+
+          git checkout --detach origin/main
+          if (( ${#holders[@]} == 1 )); then
+            pr=${holders[0]}
+            git fetch --no-tags origin "refs/pull/$pr/head"
+            if ! git merge --no-ff --no-edit -m "Deploy #$pr to dev" FETCH_HEAD; then
+              git merge --abort
+              gh pr comment "$pr" --body-file - <<'EOF'
+          ⚠️ Couldn't redeploy this PR to dev because it conflicts with the latest `main`. Dev is still running the previous deployment.
+
+          Merge or rebase `main` into this branch and push to redeploy.
+          EOF
+              exit 1
+            fi
+            echo "Deploying #$pr on top of main"
+          else
+            echo "No PR holds $LABEL, deploying main"
+          fi
+
+          # Skip the push when the content is unchanged, so Flux doesn't see a
+          # new revision for nothing
+          if [[ "$(git rev-parse 'HEAD^{tree}')" == "$(git rev-parse -q --verify 'origin/deployed-dev^{tree}' || true)" ]]; then
+            echo "deployed-dev is already up to date"
+            exit 0
+          fi
+          git push --force origin HEAD:refs/heads/deployed-dev

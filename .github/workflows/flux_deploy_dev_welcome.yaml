@@ -1,0 +1,38 @@
+---
+# Comments on new PRs with the available slash commands
+name: Flux Deploy Dev PR Intro
+
+on:
+  workflow_call:
+    secrets:
+      # citygeo-bot GitHub App, which everything runs as
+      CITYGEO_BOT_GH_APP_ID:
+        required: true
+      CITYGEO_BOT_GH_APP_PRIVATE_KEY:
+        required: true
+
+# Everything runs as citygeo-bot, so GITHUB_TOKEN needs no access
+permissions: {}
+
+jobs:
+  welcome:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Generate a github token
+        id: generate-gh-app-token
+        uses: actions/create-github-app-token@acaece7d8da19e4b5d04e168913c70a76932682e # v3
+        with:
+          app-id: ${{ secrets.CITYGEO_BOT_GH_APP_ID }}
+          private-key: ${{ secrets.CITYGEO_BOT_GH_APP_PRIVATE_KEY }}
+
+      - name: Comment on PR
+        uses: peter-evans/create-or-update-comment@ee1792e7f5fa94c6de14b15cce9615664734c35d # v5
+        with:
+          token: ${{ steps.generate-gh-app-token.outputs.token }}
+          issue-number: ${{ github.event.pull_request.number }}
+          body: |
+            Oh, hello there! 👋 UwU
+
+            Feel free to utilize these slash commands in the comments:
+            * `/deploy-dev` - Deploys this PR to the dev cluster.
+            * `/undeploy-dev` - Releases the dev cluster and resets it to `main`.

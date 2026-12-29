@@ -72,6 +72,10 @@ jobs:
 
 Outputs: `published` (`'true'` when a release was published), `image` and `tag`.
 
+#### [flux_deploy_dev](.github/workflows/flux_deploy_dev.yaml), [flux_deploy_dev_dispatch](.github/workflows/flux_deploy_dev_dispatch.yaml), [flux_deploy_dev_welcome](.github/workflows/flux_deploy_dev_welcome.yaml)
+
+Adds `/deploy-dev` and `/undeploy-dev` PR comments to a Flux GitOps repo, which deploy one PR at a time to the dev cluster. See [docs/flux-deploy-dev](docs/flux-deploy-dev/README.md) for how it works and how to set it up.
+
 #### [trigger_renovate](.github/workflows/trigger_renovate.yaml)
 
 Asks citygeo-renovate to run now on one repo, e.g. after publishing an image, instead of waiting for its schedule. Needs the citygeo-bot GitHub App's secrets:
