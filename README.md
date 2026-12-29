@@ -72,9 +72,9 @@ jobs:
 
 Outputs: `published` (`'true'` when a release was published), `image` and `tag`.
 
-#### [flux_deploy_dev](.github/workflows/flux_deploy_dev.yaml), [flux_deploy_dev_dispatch](.github/workflows/flux_deploy_dev_dispatch.yaml), [flux_deploy_dev_welcome](.github/workflows/flux_deploy_dev_welcome.yaml)
+#### [git_deploy_dev](.github/workflows/git_deploy_dev.yaml), [git_deploy_dev_dispatch](.github/workflows/git_deploy_dev_dispatch.yaml), [git_deploy_dev_welcome](.github/workflows/git_deploy_dev_welcome.yaml)
 
-Adds `/deploy-dev` and `/undeploy-dev` PR comments to a Flux GitOps repo, which deploy one PR at a time to the dev cluster. See [docs/flux-deploy-dev](docs/flux-deploy-dev/README.md) for how it works and how to set it up.
+Adds `/deploy-dev` and `/undeploy-dev` PR comments to a repo that's deployed by syncing a git branch, such as with Flux or Airflow's git-sync. They deploy one PR at a time to dev. See [docs/git-deploy-dev](docs/git-deploy-dev/README.md) for how it works and how to set it up.
 
 #### [trigger_renovate](.github/workflows/trigger_renovate.yaml)
 

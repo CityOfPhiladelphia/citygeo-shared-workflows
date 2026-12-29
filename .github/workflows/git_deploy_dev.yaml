@@ -1,18 +1,34 @@
 ---
-# Deploys one PR at a time to the dev cluster. Flux in the dev cluster syncs
-# the deployed-dev branch, which only citygeo-bot can push to. The deploy/dev
-# label is the lock: the open PR holding it is deployed to dev with main merged
-# in, and with no holder deployed-dev is a copy of main.
+# Deploys one PR at a time to a dev environment that syncs the deployed-dev
+# branch, e.g. with Flux or git-sync. Only citygeo-bot can push to that branch.
+# The deploy/dev label is the lock: the open PR holding it is deployed to dev
+# with main merged in, and with no holder deployed-dev is a copy of main.
 #
 # /deploy-dev and /undeploy-dev only add and remove the label. Everything else
 # reacts to the label, so adding or removing it by hand behaves the same.
 #
-# The jobs depend on the calling workflow's triggers. See docs/flux-deploy-dev/README.md
+# The jobs depend on the calling workflow's triggers. See docs/git-deploy-dev/README.md
 # for the ones to use and the rest of the setup.
-name: Flux Deploy Dev
+name: Git Deploy Dev
 
 on:
   workflow_call:
+    inputs:
+      target:
+        required: false
+        type: string
+        default: the dev cluster
+        description: What the comments call the dev environment, e.g. Airflow dev
+      deploy_note:
+        required: false
+        type: string
+        default: Flux picks it up within a few minutes.
+        description: Added to the comment on a newly deployed PR
+      conflict_note:
+        required: false
+        type: string
+        default: ""
+        description: Added to the comment on a PR that conflicts with main
     secrets:
       # citygeo-bot GitHub App, which everything runs as
       CITYGEO_BOT_GH_APP_ID:
@@ -27,7 +43,7 @@ env:
   LABEL: deploy/dev
 
 jobs:
-  # Handles /deploy-dev and /undeploy-dev, sent by flux_deploy_dev_dispatch.yaml
+  # Handles /deploy-dev and /undeploy-dev, sent by git_deploy_dev_dispatch.yaml
   command:
     if: github.event_name == 'repository_dispatch'
     runs-on: ubuntu-latest
@@ -43,6 +59,7 @@ jobs:
         env:
           GH_TOKEN: ${{ steps.generate-gh-app-token.outputs.token }}
           GH_REPO: ${{ github.repository }}
+          TARGET: ${{ inputs.target }}
           COMMAND: ${{ github.event.action }}
           PR: ${{ github.event.client_payload.pull_request.number }}
           COMMENT_ID: ${{ github.event.client_payload.github.payload.comment.id }}
@@ -61,15 +78,15 @@ jobs:
               if [[ $state != OPEN ]]; then
                 gh pr comment "$PR" --body "Only open PRs can be deployed to dev."
               elif [[ $deployed == true ]]; then
-                gh pr comment "$PR" --body-file - <<'EOF'
-          This PR is already deployed to dev. Pushes to it are deployed automatically.
+                gh pr comment "$PR" --body-file - <<EOF
+          This PR is already deployed to $TARGET. Pushes to it are deployed automatically.
 
-          Comment `/undeploy-dev` to release dev and reset it back to `main`.
+          Comment \`/undeploy-dev\` to release dev and reset it back to \`main\`.
           EOF
               else
                 # The deploy job replies once it has checked the lock
                 gh label create "$LABEL" --color 0e8a16 \
-                  --description "Deployed to the dev cluster (/deploy-dev)" 2> /dev/null || true
+                  --description "Deployed to $TARGET (/deploy-dev)" 2> /dev/null || true
                 gh pr edit "$PR" --add-label "$LABEL"
               fi
               ;;
@@ -109,6 +126,8 @@ jobs:
         env:
           GH_TOKEN: ${{ steps.generate-gh-app-token.outputs.token }}
           GH_REPO: ${{ github.repository }}
+          TARGET: ${{ inputs.target }}
+          DEPLOY_NOTE: ${{ inputs.deploy_note }}
           PR: ${{ github.event.pull_request.number }}
         run: |
           holder=$(gh pr list --state open --label "$LABEL" --json number \
@@ -117,7 +136,7 @@ jobs:
           if [[ -n $holder ]]; then
             gh pr edit "$PR" --remove-label "$LABEL"
             gh pr comment "$PR" --body-file - <<EOF
-          🔒 Dev is already in use by #$holder. Only one PR per repo can be deployed to the dev cluster at a time.
+          🔒 Dev is already in use by #$holder. Only one PR per repo can be deployed to $TARGET at a time.
 
           Once #$holder is merged, closed, or undeployed with \`/undeploy-dev\`, comment \`/deploy-dev\` here again.
           EOF
@@ -125,13 +144,13 @@ jobs:
             exit 0
           fi
 
-          gh pr comment "$PR" --body-file - <<'EOF'
-          🚀 Deploying this PR to the dev cluster. Flux picks it up within a few minutes.
+          gh pr comment "$PR" --body-file - <<EOF
+          🚀 Deploying this PR to $TARGET. $DEPLOY_NOTE
 
-          - 🔒 **Dev is locked to this PR.** Only one PR per repo can be deployed to dev at a time, so `/deploy-dev` on any other PR in this repo is refused until this one releases it.
+          - 🔒 **Dev is locked to this PR.** Only one PR per repo can be deployed to dev at a time, so \`/deploy-dev\` on any other PR in this repo is refused until this one releases it.
           - 🔁 **Pushes deploy automatically.** Every push to this PR's branch is redeployed to dev.
-          - 🔄 **Stays up to date with `main`.** If anyone pushes to `main` while this PR is deployed, this PR is automatically rebased onto the new `main` and redeployed. Only the deployed copy changes; your branch isn't touched.
-          - 🧹 **Releasing dev.** Comment `/undeploy-dev` to reset dev back to `main`. Merging or closing this PR releases it too.
+          - 🔄 **Stays up to date with \`main\`.** If anyone pushes to \`main\` while this PR is deployed, this PR is automatically rebased onto the new \`main\` and redeployed. Only the deployed copy changes; your branch isn't touched.
+          - 🧹 **Releasing dev.** Comment \`/undeploy-dev\` to reset dev back to \`main\`. Merging or closing this PR releases it too.
           EOF
           echo "granted=true" >> "$GITHUB_OUTPUT"
 
@@ -175,6 +194,8 @@ jobs:
         env:
           GH_TOKEN: ${{ steps.generate-gh-app-token.outputs.token }}
           GH_REPO: ${{ github.repository }}
+          TARGET: ${{ inputs.target }}
+          CONFLICT_NOTE: ${{ inputs.conflict_note }}
         run: |
           git config --local user.name "citygeo-bot[bot]"
           git config --local user.email "${{ secrets.CITYGEO_BOT_GH_APP_ID }}+citygeo-bot[bot]@users.noreply.github.com"
@@ -191,10 +212,10 @@ jobs:
             git fetch --no-tags origin "refs/pull/$pr/head"
             if ! git merge --no-ff --no-edit -m "Deploy #$pr to dev" FETCH_HEAD; then
               git merge --abort
-              gh pr comment "$pr" --body-file - <<'EOF'
-          ⚠️ Couldn't redeploy this PR to dev because it conflicts with the latest `main`. Dev is still running the previous deployment.
+              gh pr comment "$pr" --body-file - <<EOF
+          ⚠️ Couldn't redeploy this PR to $TARGET because it conflicts with the latest \`main\`. Dev is still running the previous deployment.
 
-          Merge or rebase `main` into this branch and push to redeploy.
+          Merge or rebase \`main\` into this branch and push to redeploy. $CONFLICT_NOTE
           EOF
               exit 1
             fi
@@ -203,8 +224,8 @@ jobs:
             echo "No PR holds $LABEL, deploying main"
           fi
 
-          # Skip the push when the content is unchanged, so Flux doesn't see a
-          # new revision for nothing
+          # Skip the push when the content is unchanged, so nothing syncs a
+          # new revision for no reason
           if [[ "$(git rev-parse 'HEAD^{tree}')" == "$(git rev-parse -q --verify 'origin/deployed-dev^{tree}' || true)" ]]; then
             echo "deployed-dev is already up to date"
             exit 0

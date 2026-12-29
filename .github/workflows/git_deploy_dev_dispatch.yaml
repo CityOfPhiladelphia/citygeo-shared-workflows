@@ -1,11 +1,19 @@
 ---
 # Turns /<command> PR comments into repository_dispatch events named
-# <command>-command, handled in flux_deploy_dev.yaml. Only users with write access
-# can run commands.
-name: Flux Deploy Dev Slash Command Dispatch
+# <command>-command. /deploy-dev and /undeploy-dev are handled in
+# git_deploy_dev.yaml. Only users with write access can run commands.
+name: Git Deploy Dev Slash Command Dispatch
 
 on:
   workflow_call:
+    inputs:
+      extra_commands:
+        required: false
+        type: string
+        default: ""
+        description: >-
+          Other commands to dispatch, one per line without the slash. The
+          calling repo handles their events itself.
     secrets:
       # citygeo-bot GitHub App, which everything runs as
       CITYGEO_BOT_GH_APP_ID:
@@ -35,3 +43,4 @@ jobs:
           commands: |
             deploy-dev
             undeploy-dev
+            ${{ inputs.extra_commands }}
