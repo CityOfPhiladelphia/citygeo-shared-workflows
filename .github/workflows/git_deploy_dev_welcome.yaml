@@ -1,9 +1,20 @@
 ---
 # Comments on new PRs with the available slash commands
-name: Flux Deploy Dev PR Intro
+name: Git Deploy Dev PR Intro
 
 on:
   workflow_call:
+    inputs:
+      target:
+        required: false
+        type: string
+        default: the dev cluster
+        description: What the comments call the dev environment, e.g. Airflow dev
+      extra_commands:
+        required: false
+        type: string
+        default: ""
+        description: Markdown list items for the repo's other commands
     secrets:
       # citygeo-bot GitHub App, which everything runs as
       CITYGEO_BOT_GH_APP_ID:
@@ -34,5 +45,6 @@ jobs:
             Oh, hello there! 👋 UwU
 
             Feel free to utilize these slash commands in the comments:
-            * `/deploy-dev` - Deploys this PR to the dev cluster.
-            * `/undeploy-dev` - Releases the dev cluster and resets it to `main`.
+            * `/deploy-dev` - Deploys this PR to ${{ inputs.target }}.
+            * `/undeploy-dev` - Releases ${{ inputs.target }} and resets it to `main`.
+            ${{ inputs.extra_commands }}
