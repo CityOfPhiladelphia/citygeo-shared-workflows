@@ -83,7 +83,7 @@ jobs:
       # keeps downloaded charts between runs so cold pulls rarely hit
       # registry rate limits.
       - name: Install flate
-        uses: home-operations/flate/action@631b76b69c4e58c6f4d1cb01e23616fa61aebafa # v0.6.5
+        uses: home-operations/flate/action@6049081f759d84ce77f8d15d3fbd865a8361c677 # v0.8.4
         with:
           cache: true
 
